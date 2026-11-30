@@ -317,11 +317,11 @@ function bindSettings() {
 
 const SPLIT_DESC = {
   shingo: '<b>신고서 신고번호 + 엑셀</b> — 신고서 첫 장(UNI-PASS 로고) 좌측 상단의 신고번호를 읽어 나눕니다. '
-    + '엑셀을 함께 넣으면 첨부서류(J열)가 \'사후\'이거나, J열에 글씨가 있으면서 CS(U열)가 빈칸인 건만 사후제출용을 만들고, 엑셀에 없는 번호는 확인 필요로 표시합니다. '
+    + '엑셀을 함께 넣으면 첨부서류가 \'사후\'이거나, 수신 칸에 글씨(결재·대기 등)가 있으면서 CS가 빈칸인 건만 사후제출용을 만들고, 엑셀에 없는 번호는 확인 필요로 표시합니다. '
     + '(엑셀 없이도 실행되며, 이때는 모든 건의 사후제출용을 만듭니다)',
   bl: '<b>B/L + 엑셀</b> — Claude가 모든 페이지의 윗부분을 보고 B/L 첫 장을 찾아 B/L 번호와 손글씨 숫자(색 상관없음)를 읽습니다. '
-    + '엑셀 S열(B/L번호)과 맞춰 BJ열(신고번호)로 파일 이름을 붙입니다. 손글씨 숫자(신고번호 뒤 6자리)로도 한 번 더 확인합니다. '
-    + '사후제출용은 J열 첨부서류가 \'사후\'이거나, J열에 글씨가 있으면서 U열(CS)이 빈칸인 건만 만듭니다. '
+    + '엑셀의 B/L번호 열과 맞춰 신고번호 열로 파일 이름을 붙입니다. 손글씨 숫자(신고번호 뒤 6자리)로도 한 번 더 확인합니다. '
+    + '사후제출용은 첨부서류가 \'사후\'이거나, 수신 칸에 글씨(결재·대기 등)가 있으면서 CS가 빈칸인 건만 만듭니다. '
     + '<br>엑셀 파일과 Claude API 키가 꼭 필요합니다. (페이지당 약 0.2원, 80페이지 약 15원, Haiku 기준)',
 };
 function renderSplitMode() {
@@ -447,7 +447,7 @@ function renderExcelInfo(msg) {
   const el = $('excelInfo');
   if (msg) { el.textContent = msg; return; }
   if (!excelRows.length) {
-    el.textContent = "'B/L + 엑셀' 기준에서는 꼭 필요하고, 신고서 기준에서는 선택입니다. 넣으면 J열 첨부서류가 '사후'이거나, J열에 글씨가 있으면서 U열(CS)이 빈칸인 건만 사후제출용을 만듭니다.";
+    el.textContent = "'B/L + 엑셀' 기준에서는 꼭 필요하고, 신고서 기준에서는 선택입니다. 넣으면 첨부서류가 '사후'이거나, 수신 칸에 글씨(결재·대기 등)가 있으면서 CS가 빈칸인 건만 사후제출용을 만듭니다.";
     return;
   }
   el.innerHTML = `<span class="chip excel">✅ ${esc(excelName)}`
@@ -526,7 +526,7 @@ async function loadExcel(file) {
     excelByNo = new Map(best.rows.map(r => [noKey(r.no), r]));
     const colName = i => XLSX.utils.encode_col(i);
     const posts = best.rows.filter(r => r.post).length;
-    const info = `${best.rows.length}건 (B/L ${colName(best.blCol)}열 → 신고번호 ${colName(best.noCol)}열) · 사후제출 대상 ${posts}건 (${colName(best.attCol)}열 '사후' 또는 ${colName(best.attCol)}열 글씨+${colName(best.csCol)}열 빈칸)`;
+    const info = `${best.rows.length}건 (B/L ${colName(best.blCol)}열 → 신고번호 ${colName(best.noCol)}열) · 사후제출 대상 ${posts}건 (${colName(best.attCol)}열 첨부서류 '사후' 또는 ${colName(best.recvCol)}열 수신 글씨+${colName(best.csCol)}열 CS 빈칸)`;
     excelSummary = info;
     renderExcelInfo();
     log(`📊 엑셀 ${file.name}: ${info}`);
@@ -555,31 +555,33 @@ function pickExcelColumns(rows) {
     if (hits.length && !hits.includes(18)) blCol = hits[0];
   }
   // 사후제출 대상: 첨부서류 열(헤더 '첨부서류', 없으면 J)에 '사후'가 있거나,
-  // 첨부서류에 글씨가 있으면서(결재·대기 등) CS 열(헤더 'CS', 없으면 U)이 빈칸(Y·S 없음)인 건. 둘 다 빈칸이면 대상 아님
+  // 수신 열(헤더 '수신', 없으면 I)에 글씨가 있으면서(결재·대기·접수 등) CS 열(헤더 'CS', 없으면 U)이 빈칸(Y·S 없음)인 건.
+  // 엑셀마다 열 배치가 달라(11/30 엑셀: 수신 J·첨부서류 K·CS T) 열 이름으로 찾음. 수신과 CS가 둘 다 빈칸이면 대상 아님
   const hdrCol = (name, def) => {
     if (hdrIdx < 0) return def;
     const a = rows[hdrIdx].findIndex(v => String(v).replace(/\s/g, '').toUpperCase() === name);
     return a >= 0 ? a : def;
   };
-  const attCol = hdrCol('첨부서류', 9), csCol = hdrCol('CS', 20);
+  const attCol = hdrCol('첨부서류', 9), recvCol = hdrCol('수신', 8), csCol = hdrCol('CS', 20);
   const out = [];
   for (const r of rows) {
     const m = String(r[noCol] || '').trim().toUpperCase().match(SHINGO_CELL);
     if (!m) continue;
     const bl = String(r[blCol] || '').trim();
     const att = String(r[attCol] || '').trim();
+    const recv = String(r[recvCol] || '').trim();
     const cs = String(r[csCol] || '').trim();
-    const why = /사후/.test(att) ? att : att && !cs ? `${att} · ${XLSX.utils.encode_col(csCol)}열 빈칸` : '';
-    out.push({ bl, raw: blRaw(bl), key: blKey(bl), no: `${m[1]}-${m[2]}-${m[3]}${m[4]}`, serial: m[3], att, cs, post: !!why, why });
+    const why = /사후/.test(att) ? att : recv && !cs ? `수신 ${recv} · CS 빈칸` : '';
+    out.push({ bl, raw: blRaw(bl), key: blKey(bl), no: `${m[1]}-${m[2]}-${m[3]}${m[4]}`, serial: m[3], att, recv, cs, post: !!why, why });
   }
-  return { rows: out, blCol, noCol, attCol, csCol };
+  return { rows: out, blCol, noCol, attCol, recvCol, csCol };
 }
 
 // 신고번호 → 엑셀 행 (하이픈 유무와 상관없이 찾음)
 const noKey = no => String(no || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
 let excelByNo = new Map();
 function excelRowOf(seg) { return excelRows.length && seg.no ? excelByNo.get(noKey(seg.no)) || null : null; }
-// 엑셀을 넣었으면 첨부서류에 '사후'가 있는 건만 사후제출용을 만듦. 엑셀이 없으면 예전처럼 모두 만듦
+// 엑셀을 넣었으면 사후제출 대상(첨부서류 '사후' 또는 수신 글씨+CS 빈칸)인 건만 사후제출용을 만듦. 엑셀이 없으면 예전처럼 모두 만듦
 function postAllowed(seg) {
   if (!excelRows.length) return true;
   const row = excelRowOf(seg);
@@ -1745,7 +1747,7 @@ function renderSegTable() {
   $('segCount').innerHTML = `총 ${segs.length}개 PDF 파일`
     + (noNum ? ` <span style="color:var(--warn)">· 번호 없음 ${noNum}개</span>` : '')
     + (suspects ? ` <span style="color:var(--warn)">· 확인 필요 ${suspects}건</span>` : '')
-    + (useExcel && settings.purpose !== 'keep' ? ` <span class="muted">· 사후제출 대상 ${segs.filter(postAllowed).length}건 (엑셀 J열 '사후' 또는 J열 글씨+U열 빈칸)</span>` : '')
+    + (useExcel && settings.purpose !== 'keep' ? ` <span class="muted">· 사후제출 대상 ${segs.filter(postAllowed).length}건 (엑셀 첨부서류 '사후' 또는 수신 글씨+CS 빈칸)</span>` : '')
     + (settings.purpose !== 'keep' && segs.some(inspectedDoc)
       ? ` <span class="muted">· 검사한 신고서 ${segs.filter(inspectedDoc).length}건은 사후제출용에서 제외</span>` : '');
   $('segBody').innerHTML = segs.map((s, i) => {
@@ -1775,7 +1777,7 @@ function renderSegTable() {
       ${guesses.length ? `비슷한 엑셀 번호: ${guesses.map(no => `<button data-fix="${i}" data-no="${esc(no)}">${esc(no)} 로 바꾸기</button>`).join(' ')}` : ''}</td></tr>` : '';
     const subInfo = settings.purpose === 'keep' ? ''
       : useExcel && !row ? `<br><span style="color:var(--warn)">보관만 (엑셀에 없음)</span>`
-      : useExcel && !row.post ? `<br><span class="muted">보관만 (첨부서류: ${esc(row.att || '빈칸')} · CS: ${esc(row.cs)})</span>`
+      : useExcel && !row.post ? `<br><span class="muted">보관만 (첨부서류: ${esc(row.att || '빈칸')} · 수신: ${esc(row.recv || '빈칸')} · CS: ${esc(row.cs || '빈칸')})</span>`
       : inspectedDoc(s) ? `<br><span style="color:var(--warn)">사후제출 제외 (검사: ${esc(inspectedDoc(s))})</span>`
       : `<br><span style="color:var(--ok)">${useExcel ? `사후 (${esc(row.why)}) · ` : ''}제출 ${pagesFor(s, 'sub').length}장</span>`;
     return `<tr>
@@ -1847,7 +1849,7 @@ function inspectedDoc(seg) {
 
 function pagesFor(seg, kind) {
   if (kind === 'keep') return seg.pages;
-  if (!postAllowed(seg)) return [];   // 엑셀 첨부서류가 '사후'가 아닌 건은 사후제출용을 만들지 않음
+  if (!postAllowed(seg)) return [];   // 엑셀에서 사후제출 대상이 아닌 건은 사후제출용을 만들지 않음
   if (inspectedDoc(seg)) return [];
   const act = i => seg.file.pages[i].sub?.act || 'keep';
   const kept = seg.pages.filter(i => act(i) !== 'del');
