@@ -1157,7 +1157,7 @@ async function readHeader(page) {
   const words = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines.flatMap(l => l.words)));
   // 영문 서류에서 한글이 잘못 섞여 나오는 것을 막으려고 확실히 읽힌 글자만 셈
   const hangul = words.filter(w => w.confidence >= 70).reduce((n, w) => n + (w.text.match(/[가-힣]/g) || []).length, 0);
-  const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => fixCommercial(l.text.toUpperCase().replace(/[^A-Z]/g, '')));
+  const lines = (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => fixTitleLine(l.text.toUpperCase().replace(/[^A-Z]/g, '')));
   return { text: data.text.replace(/\s/g, ''), hangul, lines, thumb: await thumb };
 }
 
@@ -1172,18 +1172,35 @@ function editDistance(a, b) {
   return prev[b.length];
 }
 
-// 타자기 글꼴 제목은 OCR이 COMMERCIAL 의 I 를 T 로 읽는 등 한두 글자 틀리게 읽음 (실측: 'COMMERCTAL INVOICE')
-// INVOICE 바로 앞 낱말이 COMMERCIAL 과 2글자 이내로 다르면 COMMERCIAL 로 바로잡음
-function fixCommercial(line) {
+// 타자기 글꼴 제목은 OCR이 한두 글자 틀리게 읽음 (실측: 'COMMERCTAL INVOICE', 'COMMERCIAL TNVOTCE')
+// 1) 제목처럼 짧은 줄에서 INVOICE 와 2글자 이내로 다른 낱말을 INVOICE 로 바로잡고
+// 2) INVOICE 바로 앞 낱말이 COMMERCIAL·PROFORMA(PROFOMA 오타 포함)와 2글자 이내로 다르면 바로잡음
+function fixTitleLine(line) {
+  if (!line.includes('INVOICE') && line.length <= 22) {
+    search: for (let k = 0; k + 6 <= line.length; k++) {
+      for (const n of [7, 6, 8]) {
+        const w = line.slice(k, k + n);
+        if (w.length === n && editDistance(w, 'INVOICE') <= 2) { line = line.slice(0, k) + 'INVOICE' + line.slice(k + n); break search; }
+      }
+    }
+  }
   const k = line.indexOf('INVOICE');
-  for (const n of [10, 9, 11]) {
-    if (k < n) continue;
-    const w = line.slice(k - n, k);
-    if (w === 'COMMERCIAL') return line;
-    if (editDistance(w, 'COMMERCIAL') <= 2) return line.slice(0, k - n) + 'COMMERCIAL' + line.slice(k);
+  if (k < 0) return line;
+  for (const [word, lens] of [['COMMERCIAL', [10, 9, 11]], ['PROFORMA', [8, 7, 9]]]) {
+    for (const n of lens) {
+      if (k < n) continue;
+      const w = line.slice(k - n, k);
+      if (w === word) return line;
+      if (editDistance(w, word) <= 2) return line.slice(0, k - n) + word + line.slice(k);
+    }
   }
   return line;
 }
+
+// 인보이스 둘째 장: 제목 없이 품목·금액 줄만 이어지는 페이지 (실측: 'US$2,735.09' 같은 금액만 있고 SHIPPER 등 서식 머리 없음)
+// 패킹리스트는 제목을 못 읽어도 SHIPPER/EXPORTER 같은 머리 칸이 있어 여기서 빠짐
+const DOC_HEAD = /SHIPPER|EXPORTER|CONSIGNEE|CONSIGNOR|PACKING|ORIGINAL|CERTIFICATE|MESSRS|B\/?LNO|BILLOFLADING/i;
+const looksInvoiceCont = h => !DOC_HEAD.test(h.text) && /US[$S§]\s?\d|USD|\$\s?\d|AMOUNT|UNIT\s?PRICE/i.test(h.text);
 
 // 페이지 전체에서 확실히 읽힌 한글 낱말(2글자 이상) 수. 실측: 포워더 청구서 6~10개, 영문 인보이스 0개
 async function bodyHangulWords(page) {
@@ -1206,10 +1223,12 @@ function classifyHeader(h, logo) {
   // 제목처럼 한 줄 전체가 INVOICE 인 경우만 인정 (패킹리스트의 "No. & date of invoice" 같은 칸 이름 제외)
   // 상자 안 제목이 옆 칸 글자와 한 줄로 붙어 읽히는 경우(예: 'BEAUTY WORLD' + 'COMMERCIAL INVOICE')는
   // 줄 끝이 COMMERCIAL INVOICE 로 끝나면 인정 ('COMMERCIAL INVOICE NO.' 같은 칸 이름은 뒤에 글자가 더 있어 제외)
-  const titleLine = h.lines.find(l => /^.{0,4}(COMMERCIAL)?INVOICE.{0,4}$/.test(l))
-    || h.lines.find(l => /COMMERCIALINVOICE.?$/.test(l));
+  // PROFORMA INVOICE 도 인보이스로 봄 (PROFOMA 오타 포함, fixTitleLine 에서 PROFORMA 로 바로잡음)
+  const titleLine = h.lines.find(l => /^.{0,4}(COMMERCIAL|PROFORMA)?INVOICE.{0,4}$/.test(l))
+    || h.lines.find(l => /(COMMERCIAL|PROFORMA)INVOICE.?$/.test(l));
   if (titleLine) {
     if (titleLine.includes('COMMERCIAL')) return { act: 'front', title: 'COMMERCIAL INVOICE' };
+    if (titleLine.includes('PROFORMA')) return { act: 'front', title: 'PROFORMA INVOICE' };
     // 위쪽에 한글이 안 보여도 본문까지 확인해야 함 (classifyAll 에서 페이지 전체를 읽음)
     return h.hangul >= 2 ? { act: 'keep', title: 'INVOICE (한글 포함)' } : { act: 'front', title: 'INVOICE', checkBody: true };
   }
@@ -1227,7 +1246,7 @@ async function classifyAll() {
   await mapLimit(todo, KOR_POOL + 1, async ([f, p, i]) => {
     try {
       const h = await headerOf(f, i);
-      p.sub = { ...classifyHeader(h, p.logo), hangul: h.hangul };
+      p.sub = { ...classifyHeader(h, p.logo), hangul: h.hangul, cont: looksInvoiceCont(h) };
       p.headThumb = h.thumb;
       // 그냥 'INVOICE' 인 페이지는 본문에 한글이 있으면(포워더 청구서 등) 앞으로 옮기지 않음
       if (p.sub.checkBody && await bodyHangulWords(await f.pdf.getPage(i + 1)) >= 3) p.sub = { ...p.sub, act: 'keep', title: 'INVOICE (한글 포함)' };
@@ -1244,6 +1263,10 @@ async function classifyAll() {
       const prev = f.pages[i - 1];
       if (prev && !p.start && !p.sub.title && p.sub.hangul >= 10 && prev.sub.act === 'del') {
         p.sub = { ...p.sub, act: 'del', title: `${prev.sub.title.replace(/ \(이어지는 장\)$/, '')} (이어지는 장)` };
+      }
+      // 인보이스가 2장 이상이면 제목 없는 둘째 장부터도 첫 장과 함께 맨 앞으로 (앞 장이 맨 앞인 같은 신고서 안에서만)
+      if (prev && !p.start && !p.sub.title && p.sub.cont && prev.sub.act === 'front') {
+        p.sub = { ...p.sub, act: 'front', title: `${prev.sub.title.replace(/ \(이어지는 장\)$/, '')} (이어지는 장)` };
       }
     });
   }
