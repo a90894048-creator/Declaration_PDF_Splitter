@@ -1773,7 +1773,11 @@ function renderSegTable() {
     + (useExcel && settings.purpose !== 'keep' ? ` <span class="muted">· 사후제출 대상 ${segs.filter(postAllowed).length}건 (엑셀 첨부서류 '사후' 또는 수신 글씨+CS 빈칸)</span>` : '')
     + (settings.purpose !== 'keep' && segs.some(inspectedDoc)
       ? ` <span class="muted">· 검사한 신고서 ${segs.filter(inspectedDoc).length}건은 사후제출용에서 제외</span>` : '');
-  $('segBody').innerHTML = segs.map((s, i) => {
+  // 확인이 필요한 파일(번호 없음·한 글자 다름·충돌·중복·OCR/Claude 다름·엑셀에 없음)은 표 위쪽에 모음.
+  // No.와 페이지 범위는 원래 값 그대로 두어 원본 페이지를 찾을 수 있게 함. 한 글자 다름 쌍은 두 줄이 함께 올라감
+  const needCheck = segs.map((s, i) => !s.no || isSuspectPair(s, segs[i + 1]) || (i > 0 && isSuspectPair(segs[i - 1], s))
+    || s.conflicts.length > 0 || s.dup || !!altOf(s) || !!excelMiss(s));
+  const rowsHtml = segs.map((s, i) => {
     const a = s.pages[0] + 1, b = s.pages[s.pages.length - 1] + 1;
     const suspect = isSuspectPair(s, segs[i + 1]);
     const warnRow = suspect ? `<tr><td colspan="5" style="background:var(--warn-weak);color:var(--warn)">
@@ -1809,7 +1813,16 @@ function renderSegTable() {
       <td>${esc(s.file.name)}</td>
       <td>${a === b ? a : `${a}~${b}`} (${s.pages.length}장)${subInfo}</td>
       <td>${purposes().filter(k => pagesFor(s, k).length).map(k => `<button data-seg="${i}" data-kind="${k}">${purposes().length > 1 ? PURPOSE_NAME[k] : '받기'}</button>`).join(' ')}</td></tr>${altRow}${missRow}${conflictRow}${dupRow}${warnRow}`;
-  }).join('');
+  });
+  const checkIdx = segs.map((s, i) => i).filter(i => needCheck[i]);
+  const okIdx = segs.map((s, i) => i).filter(i => !needCheck[i]);
+  const groupRow = (text, color) => `<tr class="seg-group"><td colspan="5" style="font-weight:bold;color:${color};border-bottom:2px solid ${color}">${text}</td></tr>`;
+  $('segBody').innerHTML = checkIdx.length && okIdx.length
+    ? groupRow(`⚠ 확인 필요 ${checkIdx.length}개 파일 — 앞으로 모았어요 (No.와 페이지는 원본 순서 그대로)`, 'var(--warn)')
+      + checkIdx.map(i => rowsHtml[i]).join('')
+      + groupRow(`✅ 정상 ${okIdx.length}개 파일`, 'var(--ok)')
+      + okIdx.map(i => rowsHtml[i]).join('')
+    : rowsHtml.join('');
   $('segBody').querySelectorAll('button[data-fix]').forEach(btn => {
     btn.addEventListener('click', () => {
       const s = segs[+btn.dataset.fix];
