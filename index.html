@@ -100,6 +100,8 @@
   .card.flash { animation: cardFlash 1.6s ease-out 2; }
   @keyframes cardFlash { 0% { box-shadow: 0 0 0 4px var(--accent); } 100% { box-shadow: 0 0 0 4px transparent; } }
   button.goto { padding: 3px 8px; font-size: 12px; }
+  button.goto.golink { background: none; border: 0; padding: 0; font: inherit; font-weight: bold; color: inherit;
+    text-decoration: underline; cursor: pointer; }
   #backToTable { position: fixed; right: 20px; bottom: 20px; z-index: 50; background: var(--accent); border-color: var(--accent);
     color: #fff; font-weight: bold; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
   .card .alt { font-size: 11px; color: var(--warn); margin-top: 4px; display: grid; gap: 4px; }
@@ -1808,6 +1810,12 @@ function renderSegTable() {
   // 노란 줄의 '그림 보기' 버튼: 아래 페이지 카드로 바로 이동 (페이지가 많으면 한참 내려가야 해서)
   const goBtn = (seg, pi = seg.pages[0]) =>
     `<button class="goto" data-goto-f="${files.indexOf(seg.file)}" data-goto-p="${pi}">🔍 그림 보기 (${pi + 1}쪽)</button>`;
+  // 중복 번호: 번호를 누르면 같은 번호로 시작하는 다른 신고서의 첫 페이지로 이동
+  const noLink = (s, all) => {
+    const other = all.find(o => o !== s && o.no === s.no);
+    return other ? goBtn(other).replace('class="goto"', 'class="goto golink" title="같은 번호의 다른 신고서로 이동"')
+      .replace(/🔍 그림 보기 \(\d+쪽\)/, esc(s.no)) : esc(s.no);
+  };
   const rowsHtml = segs.map((s, i) => {
     const a = s.pages[0] + 1, b = s.pages[s.pages.length - 1] + 1;
     const suspect = isSuspectPair(s, segs[i + 1]);
@@ -1820,7 +1828,7 @@ function renderSegTable() {
       ⚠ 확인 필요: 이 신고서 안에서 번호가 다르게 읽혔어요 (${choices.map(esc).join(' / ')}). 아래 그림을 보고 맞는 번호를 고르세요. ${goBtn(s)}
       ${choices.map(no => `<button data-fix="${i}" data-no="${esc(no)}">${esc(no)}</button>`).join(' ')}</td></tr>` : '';
     const dupRow = s.dup ? `<tr><td colspan="5" style="background:var(--warn-weak);color:var(--warn)">
-      ⚠ 확인 필요: ${esc(s.no)} 번호가 다른 신고서에도 있어요. 둘 중 하나를 잘못 읽었을 수 있으니 아래 그림을 보고 번호를 고치세요. ${goBtn(s)}
+      ⚠ 확인 필요: ${noLink(s, segs)} 번호가 다른 신고서(${segs.filter(o => o !== s && o.no === s.no).map(o => goBtn(o).replace('class="goto"', 'class="goto golink"').replace(/🔍 그림 보기 \((\d+쪽)\)/, '$1')).join(', ')})에도 있어요. 둘 중 하나를 잘못 읽었을 수 있으니 아래 그림을 보고 번호를 고치세요. ${goBtn(s)}
       ${s.gapGuesses.length ? `빠진 번호 후보: ${nearGuesses(s).map(no => `<button data-fix="${i}" data-no="${esc(no)}">${esc(no)} 로 바꾸기</button>`).join(' ')}` : ''}</td></tr>` : '';
     const alt = altOf(s);
     const altRow = alt ? `<tr><td colspan="5" style="background:var(--warn-weak);color:var(--warn)">
