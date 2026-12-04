@@ -1240,6 +1240,10 @@ function classifyHeader(h, logo) {
   // (서식 칸 이름의 '가격신고' 같은 말에 걸려 엉뚱한 제목이 붙지 않게 로고를 먼저 봄)
   if (logo) return { act: 'del', title: /수입신고서/.test(h.text) && !/견본/.test(h.text) ? '수입신고서' : '견본(수입) / 수입신고서' };
   for (const [title, re] of DEL_DOCS) if (re.test(h.text)) return { act: 'del', title };
+  // 메일 전문(인쇄한 이메일)은 세관에 내지 않음: 메일 머리의 '보낸사람·받는사람·읽은날짜' 같은 칸이 2개 이상이거나,
+  // 영문 메일의 From/Subject 와 이메일 주소가 함께 보이면 뺌 (실측: SKM_36726120417560 9쪽)
+  const mailHeads = ['보낸사람', '받는사람', '보낸일자', '보낸날짜', '읽은날짜', '받은날짜'].filter(w => h.text.includes(w)).length;
+  if (mailHeads >= 2 || (/From:/i.test(h.text) && /Subject:/i.test(h.text) && /@/.test(h.text))) return { act: 'del', title: '메일 전문' };
   // 원산지증명서 첨부(ATTACHMENT)는 인보이스가 아님. 칸 이름 '12. Number and date of invoice'가 두 줄로 나뉘어
   // 'OF INVOICE' 한 줄로 읽히면서 인보이스로 잘못 보고 맨 앞으로 보냈음 (실측: 4363226018091M)
   if (/ATTACHMENT/i.test(h.text) && /SERIALNO|CERTIFICATENO|HSCODE/i.test(h.text)) return { act: 'keep', title: 'ATTACHMENT (원산지증명서 첨부)' };
