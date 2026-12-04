@@ -1169,6 +1169,18 @@ async function readHeader(page) {
   return { text: data.text.replace(/\s/g, ''), hangul, lines, thumb: await thumb };
 }
 
+// 페이지 맨 위 12%만 250 DPI로 크게 읽어 줄 목록을 돌려줌 (작은 제목을 놓쳤을 때 다시 읽기용)
+async function readTitleTop(page) {
+  const vp = page.getViewport({ scale: 250 / 72 });
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(vp.width); c.height = Math.round(vp.height * 0.12);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const { data } = await korRecognize(c);
+  return (data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => fixTitleLine(l.text.toUpperCase().replace(/[^A-Z]/g, '')));
+}
+
 // 두 낱말이 몇 글자 다른지 (글자 바꿈·빠짐·더함 횟수)
 function editDistance(a, b) {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -1228,11 +1240,15 @@ function classifyHeader(h, logo) {
   // (서식 칸 이름의 '가격신고' 같은 말에 걸려 엉뚱한 제목이 붙지 않게 로고를 먼저 봄)
   if (logo) return { act: 'del', title: /수입신고서/.test(h.text) && !/견본/.test(h.text) ? '수입신고서' : '견본(수입) / 수입신고서' };
   for (const [title, re] of DEL_DOCS) if (re.test(h.text)) return { act: 'del', title };
+  // 원산지증명서 첨부(ATTACHMENT)는 인보이스가 아님. 칸 이름 '12. Number and date of invoice'가 두 줄로 나뉘어
+  // 'OF INVOICE' 한 줄로 읽히면서 인보이스로 잘못 보고 맨 앞으로 보냈음 (실측: 4363226018091M)
+  if (/ATTACHMENT/i.test(h.text) && /SERIALNO|CERTIFICATENO|HSCODE/i.test(h.text)) return { act: 'keep', title: 'ATTACHMENT (원산지증명서 첨부)' };
   // 제목처럼 한 줄 전체가 INVOICE 인 경우만 인정 (패킹리스트의 "No. & date of invoice" 같은 칸 이름 제외)
   // 상자 안 제목이 옆 칸 글자와 한 줄로 붙어 읽히는 경우(예: 'BEAUTY WORLD' + 'COMMERCIAL INVOICE')는
   // 줄 끝이 COMMERCIAL INVOICE 로 끝나면 인정 ('COMMERCIAL INVOICE NO.' 같은 칸 이름은 뒤에 글자가 더 있어 제외)
   // PROFORMA INVOICE 도 인보이스로 봄 (PROFOMA 오타 포함, fixTitleLine 에서 PROFORMA 로 바로잡음)
-  const titleLine = h.lines.find(l => /^.{0,4}(COMMERCIAL|PROFORMA)?INVOICE.{0,4}$/.test(l))
+  // 'OF INVOICE'('Date of invoice' 같은 칸 이름의 뒷부분)는 제목이 아님
+  const titleLine = h.lines.find(l => /^.{0,4}(COMMERCIAL|PROFORMA)?INVOICE.{0,4}$/.test(l) && !/OFINVOICE/.test(l))
     || h.lines.find(l => /(COMMERCIAL|PROFORMA)INVOICE.?$/.test(l));
   if (titleLine) {
     if (titleLine.includes('COMMERCIAL')) return { act: 'front', title: 'COMMERCIAL INVOICE' };
@@ -1256,6 +1272,13 @@ async function classifyAll() {
       const h = await headerOf(f, i);
       p.sub = { ...classifyHeader(h, p.logo), hangul: h.hangul, cont: looksInvoiceCont(h) };
       p.headThumb = h.thumb;
+      // 제목을 못 읽은 영문 서식(SHIPPER/EXPORTER 칸이 있는 페이지)은 맨 위만 더 크게 한 번 더 읽음
+      // (실측: 페이지 맨 위 작은 'COMMERCIAL INVOICE'를 150 DPI에서 못 읽어 인보이스가 앞으로 안 갔음)
+      if (!p.logo && p.sub.act === 'keep' && !p.sub.title && /SHIPPER|EXPORTER|CONSIGNOR/i.test(h.text) && !/CERTIFICATE|BILLOFLADING|PACKINGLIST/i.test(h.text)) {
+        const lines = await readTitleTop(await f.pdf.getPage(i + 1));
+        const k = classifyHeader({ ...h, lines }, false);
+        if (k.act === 'front') p.sub = { ...p.sub, ...k };
+      }
       // 그냥 'INVOICE' 인 페이지는 본문에 한글이 있으면(포워더 청구서 등) 앞으로 옮기지 않음
       if (p.sub.checkBody && await bodyHangulWords(await f.pdf.getPage(i + 1)) >= 3) p.sub = { ...p.sub, act: 'keep', title: 'INVOICE (한글 포함)' };
     } catch (err) {
