@@ -1217,10 +1217,15 @@ function fixTitleLine(line) {
   return line;
 }
 
-// 인보이스 둘째 장: 제목 없이 품목·금액 줄만 이어지는 페이지 (실측: 'US$2,735.09' 같은 금액만 있고 SHIPPER 등 서식 머리 없음)
-// 패킹리스트는 제목을 못 읽어도 SHIPPER/EXPORTER 같은 머리 칸이 있어 여기서 빠짐
+// 인보이스 둘째 장: 제목도 서식 머리(SHIPPER 등)도 없이 품목 줄만 이어지는 영문 페이지
+// 금액('$', 'USD')은 표 오른쪽 칸이라 OCR이 자주 놓침 (실측: 4363226702828M 3~6쪽은 페이지 전체를 읽어도 금액이 한 번도 안 읽힘)
+// 그래서 금액이 안 읽혀도 '머리 없음 + 한글 거의 없음 + 주소 낱말 없음 + 글자가 있음'이면 품목 줄만 있는 장으로 봄
+// (바로 앞 장이 맨 앞 인보이스일 때만 씀. 항공 운송장처럼 머리를 못 읽은 다른 서류는 받는 사람 주소의 KOREA·LTD 등이 읽혀서 빠짐 — 실측: SKM_36726120417560 23쪽)
+// 패킹리스트·B/L은 제목을 못 읽어도 SHIPPER/PACKING 같은 머리 칸이 있어 여기서 빠짐
 const DOC_HEAD = /SHIPPER|EXPORTER|CONSIGNEE|CONSIGNOR|PACKING|ORIGINAL|CERTIFICATE|MESSRS|B\/?LNO|BILLOFLADING/i;
-const looksInvoiceCont = h => !DOC_HEAD.test(h.text) && /US[$S§]\s?\d|USD|\$\s?\d|AMOUNT|UNIT\s?PRICE/i.test(h.text);
+const PARTY_WORDS = /KOREA|SEOUL|CHINA|STREET|ROAD|TEL[:.]|FAX|ADDRESS|LTD|LIMITED|INC\.|GMBH/i;
+const looksInvoiceCont = h => !DOC_HEAD.test(h.text) && (/US[$S§]\s?\d|USD|\$\s?\d|AMOUNT|UNIT\s?PRICE/i.test(h.text)
+  || (h.hangul < 10 && h.text.length >= 30 && !PARTY_WORDS.test(h.text)));
 
 // 페이지 전체에서 확실히 읽힌 한글 낱말(2글자 이상) 수. 실측: 포워더 청구서 6~10개, 영문 인보이스 0개
 async function bodyHangulWords(page) {
