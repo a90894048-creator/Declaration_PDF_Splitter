@@ -1169,11 +1169,11 @@ async function readHeader(page) {
   return { text: data.text.replace(/\s/g, ''), hangul, lines, thumb: await thumb };
 }
 
-// 페이지 맨 위 12%만 250 DPI로 크게 읽어 줄 목록을 돌려줌 (작은 제목을 놓쳤을 때 다시 읽기용)
-async function readTitleTop(page) {
+// 페이지 맨 위(기본 12%)만 250 DPI로 크게 읽어 줄 목록을 돌려줌 (작은 제목을 놓쳤을 때 다시 읽기용)
+async function readTitleTop(page, frac = 0.12) {
   const vp = page.getViewport({ scale: 250 / 72 });
   const c = document.createElement('canvas');
-  c.width = Math.ceil(vp.width); c.height = Math.round(vp.height * 0.12);
+  c.width = Math.ceil(vp.width); c.height = Math.round(vp.height * frac);
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
@@ -1285,6 +1285,12 @@ async function classifyAll() {
       // (실측: 페이지 맨 위 작은 'COMMERCIAL INVOICE'를 150 DPI에서 못 읽어 인보이스가 앞으로 안 갔음)
       if (!p.logo && p.sub.act === 'keep' && !p.sub.title && /SHIPPER|EXPORTER|CONSIGNOR/i.test(h.text) && !/CERTIFICATE|BILLOFLADING|PACKINGLIST/i.test(h.text)) {
         const lines = await readTitleTop(await f.pdf.getPage(i + 1));
+        const k = classifyHeader({ ...h, lines }, false);
+        if (k.act === 'front') p.sub = { ...p.sub, ...k };
+      } else if (!p.logo && p.sub.act === 'keep' && !p.sub.title && h.hangul < 10 && !DOC_HEAD.test(h.text) && PARTY_WORDS.test(h.text)) {
+        // 회사 로고·주소 머리글이 길어서 제목이 위 25% 바로 아래로 밀린 영문 서류는 위 30%를 다시 읽음
+        // (실측: 4363226303585M 인보이스. 머리글 아래 22% 쯤의 'COMMERCIAL INVOICE'가 잘려서 앞으로 안 갔음)
+        const lines = await readTitleTop(await f.pdf.getPage(i + 1), 0.3);
         const k = classifyHeader({ ...h, lines }, false);
         if (k.act === 'front') p.sub = { ...p.sub, ...k };
       }
