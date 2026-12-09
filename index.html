@@ -1312,6 +1312,8 @@ async function classifyAll() {
           const lines = await readTitleTop(page, 0.3, rot);
           const k = classifyHeader({ ...h, lines }, false);
           if (k.act === 'front') { p.sub = { ...p.sub, ...k, title: rot ? `${k.title} (옆으로 누움)` : k.title }; break; }
+          // 패킹리스트·B/L 같은 다른 서류 머리가 읽혔으면 방향이 맞은 것이므로 더 돌려 읽지 않음 (실측: 누운 패킹리스트에서 270° 읽기 1번 아낌)
+          if (DOC_HEAD.test(lines.join(''))) break;
         }
       }
       // 그냥 'INVOICE' 인 페이지는 본문에 한글이 있으면(포워더 청구서 등) 앞으로 옮기지 않음
