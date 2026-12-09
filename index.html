@@ -1816,6 +1816,17 @@ async function drawZoom() {
   $('zoomAlt').querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', () => {
     p.no = b.dataset.pick; p.src = '수동'; delete p.alt; closeZoom(); renderResults();
   }));
+  // 같은 신고서 안에서 번호가 다르게 읽힌 경우: 표로 돌아가지 않고 여기서 바로 맞는 번호를 고를 수 있게 함 (표의 번호 버튼과 같은 동작)
+  const seg = buildSegments(f).find(s => s.pages.includes(zoomAt.pi));
+  if (seg && seg.conflicts.length) {
+    const choices = [seg.no, ...seg.conflicts].filter(Boolean);
+    $('zoomAlt').insertAdjacentHTML('beforeend', `<span>⚠ 이 신고서 안에서 번호가 다르게 읽혔어요. 맞는 번호:</span>`
+      + choices.map(no => `<button data-segfix="${esc(no)}">${esc(no)}</button>`).join(''));
+    $('zoomAlt').querySelectorAll('[data-segfix]').forEach(b => b.addEventListener('click', () => {
+      for (const i of seg.pages) { const q = f.pages[i]; if (q.no) { q.no = b.dataset.segfix; q.src = '수동'; } delete q.alt; }
+      closeZoom(); renderResults();
+    }));
+  }
   $('zoomView').innerHTML = '<span style="padding:20px;display:block;color:#333">불러오는 중...</span>';
   const page = await f.pdf.getPage(zoomAt.pi + 1);
   let canvas;
