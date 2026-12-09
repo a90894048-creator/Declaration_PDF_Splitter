@@ -1833,9 +1833,24 @@ function goToCard(fi, pi, fromRow) {
   $('backToTable').classList.remove('hidden');
 }
 $('backToTable').addEventListener('click', () => {
-  (gotoFrom && gotoFrom.isConnected ? gotoFrom : $('segBody')).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (gotoFrom && gotoFrom.isConnected) gotoFrom.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  else $('segBody').parentElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  gotoFrom = null;   // 한 번 돌아간 뒤에는 표 맨 위로
   $('backToTable').classList.add('hidden');
 });
+// 스크롤로 직접 내려가도 표가 화면 위로 지나가면 '표로 돌아가기' 버튼을 보여 줌 (그림 보기로 내려간 경우만 보였었음)
+let backTick = false;
+window.addEventListener('scroll', () => {
+  if (backTick) return;
+  backTick = true;
+  requestAnimationFrame(() => {
+    backTick = false;
+    const table = $('segBody').parentElement;
+    // 그림 보기로 내려간 경우(gotoFrom)는 표가 아직 보여도 돌아갈 줄이 있으므로 계속 보여 줌
+    const past = !!$('pageArea').querySelector('.card') && (table.getBoundingClientRect().bottom < 0 || !!gotoFrom);
+    $('backToTable').classList.toggle('hidden', !past);
+  });
+}, { passive: true });
 
 function renderSegTable() {
   const segs = allSegments();
