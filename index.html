@@ -531,7 +531,15 @@ async function loadExcel(file) {
     }
     if (!best || !best.rows.length) throw new Error('B/L번호와 신고번호가 있는 열을 찾지 못했습니다');
     excelRows = best.rows; excelName = file.name;
-    excelByNo = new Map(best.rows.map(r => [noKey(r.no), r]));
+    // 같은 신고번호가 여러 행이면(B/L이 여러 개인 신고서 등) 한 행이라도 사후제출 대상이면 대상으로 봄.
+    // 예전에는 마지막 행만 남아서, 앞 행이 '사후'여도 마지막 행이 아니면 사후제출용이 빠졌음. 작성자는 처음 적힌 이름을 씀
+    excelByNo = new Map();
+    for (const r of best.rows) {
+      const k = noKey(r.no), had = excelByNo.get(k);
+      if (!had) { excelByNo.set(k, r); continue; }
+      const keep = had.post || !r.post ? had : r;
+      excelByNo.set(k, { ...keep, writer: had.writer || r.writer });
+    }
     const colName = i => XLSX.utils.encode_col(i);
     const posts = best.rows.filter(r => r.post).length;
     const info = `${best.rows.length}건 (B/L ${colName(best.blCol)}열 → 신고번호 ${colName(best.noCol)}열) · 사후제출 대상 ${posts}건 (${colName(best.attCol)}열 첨부서류 '사후' 또는 ${colName(best.recvCol)}열 수신 글씨+${colName(best.csCol)}열 CS 빈칸) · 보관용 파일명에 ${colName(best.writerCol)}열 작성자`;
@@ -1367,6 +1375,21 @@ async function mapLimit(items, limit, fn) {
 }
 
 // ───────── 실행 ─────────
+// 처리 중 예상 못 한 오류가 나도 버튼이 잠긴 채 남지 않게 함 (예전에는 새로고침해야 했음)
+async function run() {
+  try { await runAll(); }
+  catch (err) {
+    log(`
+❌ 처리 중 오류로 멈췄습니다: ${err.message}`);
+    classifying = false;
+    runState = 'idle';
+    setRunState('ready');
+    $('status').textContent = '오류로 멈췄습니다 (아래 기록 참고). 다시 실행해 보세요.';
+    $('runBtn').disabled = false; $('stopBtn').disabled = true;
+    renderFileChips();
+    try { renderResults(); } catch {}
+  }
+}
 $('runBtn').addEventListener('click', run);
 $('stopBtn').addEventListener('click', () => { stopFlag = true; $('status').textContent = '중지하는 중...'; });
 // 브라우저는 숨겨진 탭의 PDF 렌더링을 멈추므로 처리 중에는 이 탭을 띄워 둬야 함
@@ -1375,7 +1398,7 @@ document.addEventListener('visibilitychange', () => {
   else document.title = '신고번호 PDF 분할기';
 });
 
-async function run() {
+async function runAll() {
   stopFlag = false;
   setRunState('ready');   // 완료 표시를 지우고 녹색으로 되돌린 뒤 실행 중으로 바꿈
   runState = 'running';
@@ -1452,7 +1475,8 @@ async function run() {
       // B/L처럼 보이는데 엑셀과 맞는 번호를 못 찾으면 페이지 전체를 한 번 더 읽음 (B/L 번호가 아래쪽 상자 안에 있는 양식 등)
       if ((r ? (r.isBl || r.red) && !blFound(r) : marked(i)) && !stopFlag) {
         const r2 = await claudeReadBl(page, true);
-        if (r2) r = r ? { isBl: r.isBl || r2.isBl, bls: [...new Set([...r.bls, ...r2.bls])], red: r.red || r2.red } : r2;
+        // 전체를 다시 읽었을 때 메일로 판단되면 메일 결과를 그대로 씀 (합치면서 메일 표시가 사라져 새 파일로 잘렸었음)
+        if (r2) r = r2.email || !r ? r2 : { isBl: r.isBl || r2.isBl, bls: [...new Set([...r.bls, ...r2.bls])], red: r.red || r2.red };
       }
       return r;
     }
@@ -2034,13 +2058,33 @@ async function buildPdf(seg, kind) {
 // 사후제출용에서 남는 페이지가 없는 신고서는 건너뜀
 const segsFor = (segs, kind) => segs.filter(s => pagesFor(s, kind).length);
 
-$('zipBtn').addEventListener('click', async () => {
+// 저장 중에는 저장 버튼 2개를 잠가 두 번 눌러 두 번 받아지지 않게 하고, 오류가 나면 '만드는 중'에 멈춘 채로 두지 않고 알려 줌
+let saving = false;
+async function guardSave(job) {
+  if (saving) return;
+  saving = true;
+  $('zipBtn').disabled = $('dirBtn').disabled = true;
+  try { await job(); }
+  catch (err) {
+    $('saveStatus').textContent = `❌ 저장 중 오류: ${err.message} (다시 눌러 보세요)`;
+    log(`❌ 저장 중 오류: ${err.message}`);
+  } finally {
+    saving = false;
+    $('zipBtn').disabled = $('dirBtn').disabled = false;
+  }
+}
+
+$('zipBtn').addEventListener('click', () => guardSave(async () => {
   if (settings.purpose !== 'keep') await classifyAll();
   const segs = allSegments();
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  // 이 PC의 날짜(한국 시간)로 붙임. toISOString은 세계 표준시라 오전 9시 전에는 어제 날짜가 붙었음
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
   const done = [];
   for (const kind of purposes()) {
     const list = segsFor(segs, kind);
+    // 만들 파일이 없으면(예: 사후제출 대상 0건) 빈 ZIP을 받지 않음
+    if (!list.length) { done.push(`${PURPOSE_NAME[kind]} 0개`); continue; }
     const zip = new JSZip();
     for (let i = 0; i < list.length; i++) {
       $('saveStatus').textContent = `${PURPOSE_NAME[kind]} 만드는 중 ${i + 1}/${list.length}`;
@@ -2052,10 +2096,10 @@ $('zipBtn').addEventListener('click', async () => {
     await new Promise(r => setTimeout(r, 800));
   }
   $('saveStatus').textContent = `✅ ZIP 저장: ${done.join(', ')}`;
-});
+}));
 
 if (!window.showDirectoryPicker) $('dirBtn').classList.add('hidden');
-$('dirBtn').addEventListener('click', async () => {
+$('dirBtn').addEventListener('click', () => guardSave(async () => {
   let dir;
   try { dir = await window.showDirectoryPicker({ mode: 'readwrite' }); } catch { return; }
   if (settings.purpose !== 'keep') await classifyAll();
@@ -2076,7 +2120,7 @@ $('dirBtn').addEventListener('click', async () => {
   }
   $('saveStatus').textContent = `✅ "${dir.name}" 폴더에 저장: ${done.join(', ')}`;
   log(`📂 ${dir.name} 폴더에 저장: ${done.join(', ')}`);
-});
+}));
 
 // 폴더에 같은 이름이 있으면 _1, _2 를 붙임
 async function uniqueName(dir, filename) {
