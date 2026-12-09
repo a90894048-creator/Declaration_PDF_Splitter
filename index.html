@@ -534,7 +534,7 @@ async function loadExcel(file) {
     excelByNo = new Map(best.rows.map(r => [noKey(r.no), r]));
     const colName = i => XLSX.utils.encode_col(i);
     const posts = best.rows.filter(r => r.post).length;
-    const info = `${best.rows.length}건 (B/L ${colName(best.blCol)}열 → 신고번호 ${colName(best.noCol)}열) · 사후제출 대상 ${posts}건 (${colName(best.attCol)}열 첨부서류 '사후' 또는 ${colName(best.recvCol)}열 수신 글씨+${colName(best.csCol)}열 CS 빈칸)`;
+    const info = `${best.rows.length}건 (B/L ${colName(best.blCol)}열 → 신고번호 ${colName(best.noCol)}열) · 사후제출 대상 ${posts}건 (${colName(best.attCol)}열 첨부서류 '사후' 또는 ${colName(best.recvCol)}열 수신 글씨+${colName(best.csCol)}열 CS 빈칸) · 보관용 파일명에 ${colName(best.writerCol)}열 작성자`;
     excelSummary = info;
     renderExcelInfo();
     log(`📊 엑셀 ${file.name}: ${info}`);
@@ -571,6 +571,8 @@ function pickExcelColumns(rows) {
     return a >= 0 ? a : def;
   };
   const attCol = hdrCol('첨부서류', 9), recvCol = hdrCol('수신', 8), csCol = hdrCol('CS', 20);
+  // 작성자: 보관용 파일명 뒤에 붙임 (헤더 '작성자', 없으면 AF열)
+  const writerCol = hdrCol('작성자', 31);
   const out = [];
   for (const r of rows) {
     const m = String(r[noCol] || '').trim().toUpperCase().match(SHINGO_CELL);
@@ -579,10 +581,11 @@ function pickExcelColumns(rows) {
     const att = String(r[attCol] || '').trim();
     const recv = String(r[recvCol] || '').trim();
     const cs = String(r[csCol] || '').trim();
+    const writer = String(r[writerCol] || '').trim();
     const why = /사후/.test(att) ? att : recv && !cs ? `수신 ${recv} · CS 빈칸` : '';
-    out.push({ bl, raw: blRaw(bl), key: blKey(bl), no: `${m[1]}-${m[2]}-${m[3]}${m[4]}`, serial: m[3], att, recv, cs, post: !!why, why });
+    out.push({ bl, raw: blRaw(bl), key: blKey(bl), no: `${m[1]}-${m[2]}-${m[3]}${m[4]}`, serial: m[3], att, recv, cs, writer, post: !!why, why });
   }
-  return { rows: out, blCol, noCol, attCol, recvCol, csCol };
+  return { rows: out, blCol, noCol, attCol, recvCol, csCol, writerCol };
 }
 
 // 신고번호 → 엑셀 행 (하이픈 유무와 상관없이 찾음)
@@ -1997,8 +2000,14 @@ function pagesFor(seg, kind) {
   return [...kept.filter(i => act(i) === 'front'), ...kept.filter(i => act(i) !== 'front')];
 }
 
-// 보관용은 신고번호 뒤에 " 보관용", 사후제출용은 신고번호만
-const outName = (seg, kind) => kind === 'keep' ? seg.filename.replace(/\.pdf$/i, ' 보관용.pdf') : seg.filename;
+// 보관용은 신고번호 뒤에 " 보관용" + 엑셀 작성자 이름 (예: 4131526120056M 보관용 홍길동.pdf)
+// 사후제출용은 세관에 내는 파일이라 신고번호만 (이름 넣으면 안 됨)
+const writerOf = seg => (excelRowOf(seg)?.writer || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
+const outName = (seg, kind) => {
+  if (kind !== 'keep') return seg.filename;
+  const w = writerOf(seg);
+  return seg.filename.replace(/\.pdf$/i, ` 보관용${w ? ' ' + w : ''}.pdf`);
+};
 
 const srcDocs = new Map();
 async function buildPdf(seg, kind) {
