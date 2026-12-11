@@ -2069,6 +2069,51 @@ async function buildPdf(seg, kind) {
 // 사후제출용에서 남는 페이지가 없는 신고서는 건너뜀
 const segsFor = (segs, kind) => segs.filter(s => pagesFor(s, kind).length);
 
+// ───────── 결과 목록 엑셀 ─────────
+// 저장할 때 신고번호 파일마다 한 줄씩 적은 목록을 같이 만듦. 여러 날 목록을 이어 붙여도 구분되게 줄마다 처리일을 넣음
+const todayStamp = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
+const pageRange = pages => {
+  const a = pages[0] + 1, b = pages[pages.length - 1] + 1;
+  return `${a === b ? a : `${a}~${b}`} (${pages.length}장)`;
+};
+function listStatus(s, next) {
+  const alt = s.pages.some(i => s.file.pages[i].alt);
+  const miss = excelRows.length && s.no && !excelRowOf(s);
+  if (!s.no || isSuspectPair(s, next) || s.conflicts.length || s.dup || alt || miss) return '확인 필요';
+  if (s.pages.some(i => s.file.pages[i].src === '수동')) return '직접 고침';
+  return '정상';
+}
+async function buildListXlsx(segs) {
+  if (!window.XLSX) await loadScript(XLSX_URL, XLSX_SRI);
+  const kinds = purposes();
+  const now = new Date();
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const head = ['처리일', 'No.', '신고번호', '보관용 파일명', '사후제출용 파일명', '원본 스캔 파일', '원본 페이지', '사후제출', '작성자', 'B/L', '확인 상태'];
+  const rows = segs.map((s, i) => {
+    const row = excelRowOf(s);
+    const keepPages = pagesFor(s, 'keep'), subPages = kinds.includes('sub') ? pagesFor(s, 'sub') : [];
+    let sub = '-';
+    if (kinds.includes('sub')) {
+      if (!postAllowed(s)) sub = '대상 아님';
+      else if (!subPages.length) sub = '만들 장 없음';
+      else {
+        const front = subPages.filter(j => s.file.pages[j].sub?.act === 'front').map(j => j + 1);
+        sub = `${subPages.length}장` + (front.length ? ` · 인보이스 ${front.join(', ')}쪽` : '');
+      }
+    }
+    const bl = row?.bl || s.pages.map(j => s.file.pages[j].bl || s.file.pages[j].blRead).find(Boolean) || '';
+    return [day, i + 1, s.no || '(못 읽음)',
+      kinds.includes('keep') && keepPages.length ? outName(s, 'keep') : '-',
+      subPages.length ? outName(s, 'sub') : '-',
+      s.file.name, pageRange(s.pages), sub, row?.writer || '', bl, listStatus(s, segs[i + 1])];
+  });
+  const ws = XLSX.utils.aoa_to_sheet([head, ...rows], { cellDates: true, dateNF: 'yyyy-mm-dd' });
+  ws['!cols'] = [12, 5, 19, 34, 20, 28, 13, 20, 9, 15, 10].map(wch => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '목록');
+  return new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
 // 저장 중에는 저장 버튼 2개를 잠가 두 번 눌러 두 번 받아지지 않게 하고, 오류가 나면 '만드는 중'에 멈춘 채로 두지 않고 알려 줌
 let saving = false;
 async function guardSave(job) {
@@ -2089,8 +2134,7 @@ $('zipBtn').addEventListener('click', () => guardSave(async () => {
   if (settings.purpose !== 'keep') await classifyAll();
   const segs = allSegments();
   // 이 PC의 날짜(한국 시간)로 붙임. toISOString은 세계 표준시라 오전 9시 전에는 어제 날짜가 붙었음
-  const now = new Date();
-  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const stamp = todayStamp();
   const done = [];
   for (const kind of purposes()) {
     const list = segsFor(segs, kind);
@@ -2106,6 +2150,7 @@ $('zipBtn').addEventListener('click', () => guardSave(async () => {
     // 브라우저가 연달아 받는 파일을 막지 않도록 잠깐 쉼
     await new Promise(r => setTimeout(r, 800));
   }
+  if (segs.length) { downloadBlob(await buildListXlsx(segs), `신고번호분할_목록_${stamp}.xlsx`); done.push('목록 엑셀'); }
   $('saveStatus').textContent = `✅ ZIP 저장: ${done.join(', ')}`;
 }));
 
@@ -2129,15 +2174,24 @@ $('dirBtn').addEventListener('click', () => guardSave(async () => {
     }
     done.push(`${PURPOSE_NAME[kind]} ${list.length}개`);
   }
+  // 목록 엑셀은 고른 폴더 바로 아래(보관용·사후제출용 폴더 옆)에 저장
+  if (segs.length) {
+    const lh = await dir.getFileHandle(await uniqueName(dir, `신고번호분할_목록_${todayStamp()}.xlsx`), { create: true });
+    const lw = await lh.createWritable();
+    await lw.write(await buildListXlsx(segs));
+    await lw.close();
+    done.push('목록 엑셀');
+  }
   $('saveStatus').textContent = `✅ "${dir.name}" 폴더에 저장: ${done.join(', ')}`;
   log(`📂 ${dir.name} 폴더에 저장: ${done.join(', ')}`);
 }));
 
 // 폴더에 같은 이름이 있으면 _1, _2 를 붙임
 async function uniqueName(dir, filename) {
-  const base = filename.replace(/\.pdf$/i, '');
+  const ext = filename.match(/\.[^.]+$/)?.[0] || '';
+  const base = filename.slice(0, filename.length - ext.length);
   for (let n = 0; ; n++) {
-    const name = n ? `${base}_${n}.pdf` : filename;
+    const name = n ? `${base}_${n}${ext}` : filename;
     try { await dir.getFileHandle(name); } catch { return name; }
   }
 }
