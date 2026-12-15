@@ -1293,7 +1293,19 @@ function editDistance(a, b) {
 // 1) 제목처럼 짧은 줄에서 INVOICE 와 2글자 이내로 다른 낱말을 INVOICE 로 바로잡고
 // 2) INVOICE 바로 앞 낱말이 COMMERCIAL·PROFORMA(PROFOMA 오타 포함)와 2글자 이내로 다르면 바로잡음
 function fixTitleLine(line) {
-  if (!line.includes('INVOICE') && line.length <= 22) {
+  // 인보이스+패킹리스트 한 장 서식은 제목이 길어서 따로 봄: 가장 가깝게 맞는 자리를 INVOICE 로 바로잡음
+  // (실측: 4363226019290M 'Proforma Invoice&PACKING LIST' → 'PROFORMAINVOICSBPACKINGLIST')
+  if (!line.includes('INVOICE') && line.includes('PACKINGLIST')) {
+    let best = null;
+    for (let k = 0; k + 6 <= line.indexOf('PACKINGLIST'); k++) {
+      for (const n of [7, 6, 8]) {
+        const w = line.slice(k, k + n);
+        const d = w.length === n ? editDistance(w, 'INVOICE') : 9;
+        if (d <= 2 && (!best || d < best.d)) best = { k, n, d };
+      }
+    }
+    if (best) line = line.slice(0, best.k) + 'INVOICE' + line.slice(best.k + best.n);
+  } else if (!line.includes('INVOICE') && line.length <= 22) {
     search: for (let k = 0; k + 6 <= line.length; k++) {
       for (const n of [7, 6, 8]) {
         const w = line.slice(k, k + n);
@@ -1356,6 +1368,16 @@ function classifyHeader(h, logo) {
   // 'OF INVOICE'('Date of invoice' 같은 칸 이름의 뒷부분)는 제목이 아님
   const titleLine = h.lines.find(l => /^.{0,4}(COMMERCIAL|PROFORMA)?INVOICE.{0,4}$/.test(l) && !/OFINVOICE/.test(l))
     || h.lines.find(l => /(COMMERCIAL|PROFORMA)INVOICE.?$/.test(l));
+  // 인보이스와 패킹리스트를 한 장으로 만든 서식('PROFORMA INVOICE & PACKING LIST', 'PACKING LIST & INVOICE')도 인보이스로 봄
+  // (실측: 4363226019290M 'Proforma Invoice&PACKING LIST'. 글자만 남기면 PROFORMAINVOICEPACKINGLIST)
+  const comboLine = !titleLine && h.lines.find(l =>
+    /^.{0,4}(COMMERCIAL|PROFORMA)?INVOICE(AND|.{0,2})PACKINGLIST.{0,4}$/.test(l) || /^.{0,4}PACKINGLIST(AND|.{0,2})(COMMERCIAL|PROFORMA)?INVOICE.{0,4}$/.test(l));
+  if (comboLine) {
+    const kind = comboLine.includes('COMMERCIAL') ? 'COMMERCIAL ' : comboLine.includes('PROFORMA') ? 'PROFORMA ' : '';
+    const title = `${kind}INVOICE & PACKING LIST`;
+    if (kind) return { act: 'front', title };
+    return h.hangul >= 2 ? { act: 'keep', title: `${title} (한글 포함)` } : { act: 'front', title, checkBody: true };
+  }
   if (titleLine) {
     if (titleLine.includes('COMMERCIAL')) return { act: 'front', title: 'COMMERCIAL INVOICE' };
     if (titleLine.includes('PROFORMA')) return { act: 'front', title: 'PROFORMA INVOICE' };
@@ -1380,7 +1402,7 @@ async function classifyAll() {
       p.headThumb = h.thumb;
       // 제목을 못 읽은 영문 서식(SHIPPER/EXPORTER 칸이 있는 페이지)은 맨 위만 더 크게 한 번 더 읽음
       // (실측: 페이지 맨 위 작은 'COMMERCIAL INVOICE'를 150 DPI에서 못 읽어 인보이스가 앞으로 안 갔음)
-      if (!p.logo && p.sub.act === 'keep' && !p.sub.title && /SHIPPER|EXPORTER|CONSIGNOR/i.test(h.text) && !/CERTIFICATE|BILLOFLADING|PACKINGLIST/i.test(h.text)) {
+      if (!p.logo && p.sub.act === 'keep' && !p.sub.title && /SHIPPER|EXPORTER|CONSIGNOR/i.test(h.text) && !/CERTIFICATE|BILLOFLADING/i.test(h.text) && !(/PACKINGLIST/i.test(h.text) && !/INVOICE/i.test(h.text))) {
         const lines = await readTitleTop(await f.pdf.getPage(i + 1));
         const k = classifyHeader({ ...h, lines }, false);
         if (k.act === 'front') p.sub = { ...p.sub, ...k };
@@ -1403,7 +1425,7 @@ async function classifyAll() {
         }
       }
       // 그냥 'INVOICE' 인 페이지는 본문에 한글이 있으면(포워더 청구서 등) 앞으로 옮기지 않음
-      if (p.sub.checkBody && await bodyHangulWords(await f.pdf.getPage(i + 1)) >= 3) p.sub = { ...p.sub, act: 'keep', title: 'INVOICE (한글 포함)' };
+      if (p.sub.checkBody && await bodyHangulWords(await f.pdf.getPage(i + 1)) >= 3) p.sub = { ...p.sub, act: 'keep', title: `${p.sub.title} (한글 포함)` };
     } catch (err) {
       p.sub = { act: 'keep', title: '', hangul: 0 };
       log(`  ⚠️ ${i + 1}페이지 서류 종류 읽기 오류: ${err.message}`);
